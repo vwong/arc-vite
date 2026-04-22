@@ -1,7 +1,7 @@
 import type * as estree from "estree";
 import { promises as fs } from "fs";
 import path from "path";
-import type { Plugin, Rollup } from "vite";
+import type { Plugin, Rolldown } from "vite";
 
 import { isAssetFile, isGlobalCSSFile } from "../utils/file-types";
 import { decodeFileName, encodeFileName } from "../utils/filename-encoding";
@@ -18,7 +18,7 @@ import { prepareArcEntryHTML } from "../utils/prepare-arc-entry-html";
 import { stripEntryScript } from "../utils/strip-entry-script";
 
 interface ProxyMeta {
-  resolved: Rollup.ResolvedId;
+  resolved: Rolldown.ResolvedId;
   matches: Matches;
 }
 
@@ -45,6 +45,9 @@ export function pluginBuildWeb({
       adaptiveImports: Map<string, string>;
     }
   >();
+  let htmlEntryIds = new Set<string>();
+  let pendingEntryIds = new Map<string, string>(); // JS script ID -> HTML entry ID
+  let outstandingProxies = 0;
   let proxyModuleId = 0;
   let initModuleId = 0;
   let basePath = "/";
@@ -79,7 +82,10 @@ export function pluginBuildWeb({
       },
       closeBundle() {
         proxyModuleId = initModuleId = 0;
+        outstandingProxies = 0;
         globalIds = new Map();
+        htmlEntryIds = new Set();
+        pendingEntryIds = new Map();
         adaptiveImporters = new Map();
         bindingsByAdaptiveId = new Map();
         metaForAdaptiveChunk = new Map();
@@ -101,6 +107,12 @@ export function pluginBuildWeb({
           });
 
           if (resolved && !resolved.external) {
+            // If this module is a script imported by an HTML entry,
+            // mark it for scanning in the transform hook.
+            if (htmlEntryIds.has(importer)) {
+              pendingEntryIds.set(resolved.id, importer);
+            }
+
             const { id } = resolved;
             const matches = getMatches(id, flagSets);
             if (matches) {
@@ -114,6 +126,7 @@ export function pluginBuildWeb({
 
               const proxyId = nextProxyId();
               metaForProxy.set(proxyId, { resolved, matches });
+              outstandingProxies++;
               return proxyId;
             }
           }
@@ -128,151 +141,125 @@ export function pluginBuildWeb({
           });
 
           if (resolved) {
-            const importsForEntry = new Set<string>();
-            const adaptiveImportsForEntry: string[] = [];
-            const scanImports = async (
-              childId: string,
-              seenImports: Set<string>,
-              adaptiveImports: string[],
-            ) => {
-              if (seenImports.has(childId)) return;
-              seenImports.add(childId);
-
-              if (isArcProxyId(childId)) {
-                adaptiveImports.push(childId);
-              } else {
-                const info = await this.load({
-                  id: childId,
-                  resolveDependencies: true,
-                });
-
-                if (info) {
-                  await Promise.all(
-                    info.importedIdResolutions.map(
-                      (resolvedChild) =>
-                        !resolvedChild.external &&
-                        scanImports(
-                          resolvedChild.id,
-                          seenImports,
-                          adaptiveImports,
-                        ),
-                    ),
-                  );
-                }
-              }
-            };
-
-            await scanImports(
-              resolved.id,
-              importsForEntry,
-              adaptiveImportsForEntry,
-            );
-
-            const flagSetChunkIds = await Promise.all(
-              flagSets.map(async (flagSet) => {
-                const importsForFlagSet = new Set(importsForEntry);
-                const resolvedAdaptiveImports = new Map<string, string>();
-                let pendingAdaptiveImports = adaptiveImportsForEntry;
-
-                while (pendingAdaptiveImports.length) {
-                  const pending = pendingAdaptiveImports;
-                  pendingAdaptiveImports = [];
-                  await Promise.all(
-                    pending.map(async (id) => {
-                      const { matches, resolved } = metaForProxy.get(id)!;
-                      let adaptedImport: string;
-                      for (const { flags, value } of matches.alternates) {
-                        if (hasFlags(flagSet, flags)) {
-                          adaptedImport = value;
-                          break;
-                        }
-                      }
-
-                      adaptedImport ||= matches.default;
-                      resolvedAdaptiveImports.set(resolved.id, adaptedImport);
-                      await scanImports(
-                        adaptedImport,
-                        importsForFlagSet,
-                        pendingAdaptiveImports,
-                      );
-                    }),
-                  );
-                }
-
-                const id = `${resolved.id.replace(/\.[^.]+$/, "")}.arc${
-                  flagSet.length ? `.${flagSet.join(".")}` : ""
-                }.html`;
-
-                metaForAdaptiveChunk.set(id, {
-                  entryId: resolved.id,
-                  adaptiveImports: resolvedAdaptiveImports,
-                });
-                return id;
-              }),
-            );
-
-            for (const [
-              importer,
-              resolvedAdaptiveImports,
-            ] of adaptiveImporters) {
-              const ast = (this.getModuleInfo(importer)?.ast ||
-                (await this.load({ id: importer }))
-                  .ast) as unknown as estree.Program;
-
-              for (const child of ast.body) {
-                if (child.type === "ImportDeclaration") {
-                  const id = resolvedAdaptiveImports.get(
-                    child.source.value as string,
-                  );
-                  if (!id) continue;
-
-                  let bindings = bindingsByAdaptiveId.get(id);
-                  if (bindings === true) continue;
-
-                  for (const specifier of child.specifiers) {
-                    switch (specifier.type) {
-                      case "ImportNamespaceSpecifier":
-                        bindingsByAdaptiveId.set(id, true);
-                        continue;
-                      case "ImportDefaultSpecifier":
-                        if (bindings) {
-                          bindings.add("default");
-                        } else {
-                          bindings = new Set(["default"]);
-                          bindingsByAdaptiveId.set(id, bindings);
-                        }
-                        break;
-                      case "ImportSpecifier": {
-                        const name =
-                          specifier.imported.type === "Identifier"
-                            ? specifier.imported.name
-                            : (specifier.imported.value as string);
-                        if (bindings) {
-                          bindings.add(name);
-                        } else {
-                          bindings = new Set([name]);
-                          bindingsByAdaptiveId.set(id, bindings);
-                        }
-                        break;
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            for (const id of flagSetChunkIds) {
-              this.emitFile({
-                type: "chunk",
-                id,
-              });
-            }
+            htmlEntryIds.add(resolved.id);
           }
 
           return resolved;
         }
 
         return null;
+      },
+      moduleParsed(moduleInfo) {
+        // In Rolldown (Vite 8), this.load() deadlocks when called from
+        // resolveId/transform hooks. We defer scanning to moduleParsed.
+        // Track outstanding proxy modules; when all are parsed, the full
+        // module graph for entries is available via getModuleInfo.
+        if (isArcProxyId(moduleInfo.id)) {
+          outstandingProxies--;
+        }
+
+        // Wait until all proxy modules are parsed. If no proxies have been
+        // created yet, wait — they may still be coming as modules are resolved.
+        // We only proceed when proxies have been created AND all are parsed.
+        if (
+          !pendingEntryIds.size ||
+          outstandingProxies !== 0 ||
+          !metaForProxy.size
+        )
+          return;
+
+        for (const [, htmlEntryId] of pendingEntryIds) {
+          const entryId = htmlEntryId;
+          const flagSetChunkIds = flagSets.map((flagSet) => {
+            const resolvedAdaptiveImports = new Map<string, string>();
+
+            // Include ALL proxies, not just direct ones from the entry scan.
+            // In Rolldown, adapted variants aren't in the module graph until
+            // the adaptive chunks are processed, so we can't scan them
+            // recursively. Instead, all proxies created during resolution
+            // are relevant since they're all reachable from the entry.
+            for (const [, { matches, resolved }] of metaForProxy) {
+              let adaptedImport: string;
+              for (const { flags, value } of matches.alternates) {
+                if (hasFlags(flagSet, flags)) {
+                  adaptedImport = value;
+                  break;
+                }
+              }
+
+              adaptedImport ||= matches.default;
+              resolvedAdaptiveImports.set(resolved.id, adaptedImport);
+            }
+
+            const chunkId = `${entryId.replace(/\.[^.]+$/, "")}.arc${
+              flagSet.length ? `.${flagSet.join(".")}` : ""
+            }.html`;
+
+            metaForAdaptiveChunk.set(chunkId, {
+              entryId,
+              adaptiveImports: resolvedAdaptiveImports,
+            });
+            return chunkId;
+          });
+
+          for (const [importer, resolvedAdaptiveImports] of adaptiveImporters) {
+            const importerInfo = this.getModuleInfo(importer);
+            if (!importerInfo?.code) continue;
+            const ast = this.parse(
+              importerInfo.code,
+            ) as unknown as estree.Program;
+
+            for (const child of ast.body) {
+              if (child.type === "ImportDeclaration") {
+                const adaptiveId = resolvedAdaptiveImports.get(
+                  child.source.value as string,
+                );
+                if (!adaptiveId) continue;
+
+                let bindings = bindingsByAdaptiveId.get(adaptiveId);
+                if (bindings === true) continue;
+
+                for (const specifier of child.specifiers) {
+                  switch (specifier.type) {
+                    case "ImportNamespaceSpecifier":
+                      bindingsByAdaptiveId.set(adaptiveId, true);
+                      continue;
+                    case "ImportDefaultSpecifier":
+                      if (bindings) {
+                        bindings.add("default");
+                      } else {
+                        bindings = new Set(["default"]);
+                        bindingsByAdaptiveId.set(adaptiveId, bindings);
+                      }
+                      break;
+                    case "ImportSpecifier": {
+                      const name =
+                        specifier.imported.type === "Identifier"
+                          ? specifier.imported.name
+                          : (specifier.imported.value as string);
+                      if (bindings) {
+                        bindings.add(name);
+                      } else {
+                        bindings = new Set([name]);
+                        bindingsByAdaptiveId.set(adaptiveId, bindings);
+                      }
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          for (const chunkId of flagSetChunkIds) {
+            this.emitFile({
+              type: "chunk",
+              id: chunkId,
+            });
+          }
+        }
+
+        pendingEntryIds.clear();
       },
 
       async load(id) {
@@ -304,28 +291,35 @@ export function pluginBuildWeb({
 
           let hasNamedExports = false;
           let hasDefaultExport = false;
-          let syntheticNamedExports: boolean | string = false;
+          let exportNames: string[] | undefined;
 
           if (isAssetFile(resolved.id)) {
             hasDefaultExport = true;
           } else {
             let info = this.getModuleInfo(resolved.id);
-            if (!info?.ast) {
+            if (info?.code == null) {
               info = await this.load(resolved);
             }
 
             if (info.exports) {
-              hasDefaultExport = info.hasDefaultExport === true;
+              hasDefaultExport = info.exports.includes("default");
               hasNamedExports =
                 info.exports.length >= (hasDefaultExport ? 2 : 1);
+              exportNames = info.exports;
             }
           }
 
           if (hasNamedExports || hasDefaultExport) {
             const arcId = getArcId(resolved.id);
             if (hasNamedExports) {
-              code += `export const {${arcId}} = ${runtimeId};\n`;
-              syntheticNamedExports = arcId;
+              code += `const ${arcId} = ${runtimeId}.${arcId};\n`;
+
+              if (exportNames) {
+                for (const name of exportNames) {
+                  if (name === "default") continue;
+                  code += `export const ${name} = ${arcId}[${JSON.stringify(name)}];\n`;
+                }
+              }
 
               if (hasDefaultExport) {
                 code += `export default ${arcId}.default;\n`;
@@ -339,7 +333,6 @@ export function pluginBuildWeb({
 
           return {
             code,
-            syntheticNamedExports,
             moduleSideEffects: false,
           };
         } else if (isArcInitId(id)) {

@@ -1,5 +1,5 @@
 import path from "path";
-import type { Plugin, Rollup } from "vite";
+import type { Plugin, Rolldown } from "vite";
 
 import { isAssetFile, isGlobalCSSFile } from "../utils/file-types";
 import { indexToId } from "../utils/index-to-id";
@@ -7,7 +7,7 @@ import { clearCache, getMatches, type Matches } from "../utils/matches";
 import type { InternalPluginOptions } from "../utils/options";
 import { toPosix } from "../utils/to-posix";
 interface ProxyMeta {
-  resolved: Rollup.ResolvedId;
+  resolved: Rolldown.ResolvedId;
   matches: Matches;
 }
 
@@ -90,8 +90,16 @@ ${
     ? `const forcedFlags = {${forceFlagSet.map(
         (name) => `${JSON.stringify(name)}:true`,
       )}};
-export default { getAssets, getFlags: arc.getFlags, setFlags: () => arc.setFlags(forcedFlags), withFlags: (_, fn) => arc.withFlags(forcedFlags, fn) };`
-    : "export default { getAssets, getFlags: arc.getFlags, setFlags: arc.setFlags, withFlags: arc.withFlags };"
+const setFlags = () => arc.setFlags(forcedFlags);
+const withFlags = (_, fn) => arc.withFlags(forcedFlags, fn);
+export { getAssets, setFlags, withFlags };
+export const getFlags = arc.getFlags;
+export default { getAssets, getFlags: arc.getFlags, setFlags, withFlags };`
+    : `export const getFlags = arc.getFlags;
+export const setFlags = arc.setFlags;
+export const withFlags = arc.withFlags;
+export { getAssets };
+export default { getAssets, getFlags: arc.getFlags, setFlags: arc.setFlags, withFlags: arc.withFlags };`
 }
 function getAssets(entry, { base = import.meta.env.BASE_URL, injectAttrs = "" } = {}) {
   const manifest = __ARC_ASSETS__(entry);
@@ -111,7 +119,6 @@ function partsToString(parts, base, injectAttrs) {
   return html;
 }\n`,
           moduleSideEffects: true,
-          syntheticNamedExports: true,
         };
       }
 
@@ -157,21 +164,22 @@ function partsToString(parts, base, injectAttrs) {
         )};\n`;
         matchCode += `:${defaultId}`;
 
-        let syntheticNamedExports: string | boolean = false;
         let hasNamedExports = false;
         let hasDefaultExport = false;
+        let exportNames: string[] | undefined;
 
         if (isAssetFile(resolved.id)) {
           hasDefaultExport = true;
         } else {
           let info = this.getModuleInfo(resolved.id);
-          if (!info?.ast) {
+          if (info?.code == null) {
             info = await this.load(resolved);
           }
 
           if (info.exports) {
-            hasDefaultExport = info.hasDefaultExport === true;
+            hasDefaultExport = info.exports.includes("default");
             hasNamedExports = info.exports.length >= (hasDefaultExport ? 2 : 1);
+            exportNames = info.exports;
           }
         }
 
@@ -180,8 +188,14 @@ function partsToString(parts, base, injectAttrs) {
           code += `import createAdaptiveProxy from "arc-server/proxy";\n`;
 
           if (hasNamedExports) {
-            syntheticNamedExports = "_";
-            code += `export const _ = ${proxyCode};\n`;
+            code += `const _ = ${proxyCode};\n`;
+
+            if (exportNames) {
+              for (const name of exportNames) {
+                if (name === "default") continue;
+                code += `export const ${name} = _[${JSON.stringify(name)}];\n`;
+              }
+            }
 
             if (hasDefaultExport) {
               code += "export default _.default;\n";
@@ -195,7 +209,6 @@ function partsToString(parts, base, injectAttrs) {
 
         return {
           code,
-          syntheticNamedExports,
           moduleSideEffects: "no-treeshake",
         };
       }

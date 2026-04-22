@@ -33,32 +33,15 @@ export function pluginServe({
         `node_modules/.vite/arc/${flagSet.join(".")}`,
       );
       config.optimizeDeps ??= {};
-      config.optimizeDeps.esbuildOptions ??= {};
-      config.optimizeDeps.esbuildOptions.plugins ??= [];
-      config.optimizeDeps.esbuildOptions.plugins.unshift({
-        name: "arc-vite:serve:esbuild",
-        setup(build) {
-          const arcProxyPrefix = "arc-proxy:";
-          build.onResolve(
-            { filter: new RegExp(`^${arcProxyPrefix}`) },
-            (args) => {
-              return {
-                path: args.path.slice(arcProxyPrefix.length),
-              };
-            },
-          );
-          build.onLoad({ filter: /./ }, (args) => {
-            const adaptedImport = getAdaptedMatch(args.path, flagSets, flagSet);
-            if (adaptedImport) {
-              const proxiedImportCode = JSON.stringify(
-                arcProxyPrefix + adaptedImport,
-              );
-              return {
-                loader: "js",
-                contents: `module.exports = require(${proxiedImportCode});\n`,
-              };
-            }
-          });
+      config.optimizeDeps.rolldownOptions ??= {};
+      config.optimizeDeps.rolldownOptions.plugins ??= [];
+      (config.optimizeDeps.rolldownOptions.plugins as Plugin[]).unshift({
+        name: "arc-vite:serve:deps",
+        load(id) {
+          const adaptedImport = getAdaptedMatch(id, flagSets, flagSet!);
+          if (adaptedImport) {
+            return `export * from ${JSON.stringify(adaptedImport)};\nexport { default } from ${JSON.stringify(adaptedImport)};\n`;
+          }
         },
       });
     },

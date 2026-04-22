@@ -1,7 +1,7 @@
 import toHTML from "dom-serializer";
 import { Element, type Node, Text } from "domhandler";
 import { DomUtils, ElementType, parseDocument } from "htmlparser2";
-import type { Rollup } from "vite";
+import type { Rolldown } from "vite";
 
 const { isTag, filter, appendChild, prepend } = DomUtils;
 const parserOptions = { decodeEntities: false, encodeEntities: false };
@@ -11,8 +11,8 @@ export function prepareArcEntryHTML(
   runtimeId: string,
   html: string,
   renderAssetURL: (fileName: string) => string,
-  originalChunk: Rollup.OutputChunk,
-  adaptedChunk: Rollup.OutputChunk,
+  originalChunk: Rolldown.OutputChunk,
+  adaptedChunk: Rolldown.OutputChunk,
 ) {
   const originalChunkURL = renderAssetURL(originalChunk.fileName);
 

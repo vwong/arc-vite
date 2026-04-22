@@ -51,7 +51,7 @@
     "@changesets/cli": "^2.29.5",
     "@eslint/js": "^9.31.0",
     "@marko/compiler": "^5.39.29",
-    "@marko/vite": "^5.2.1",
+    "@marko/vite": "^6.0.5",
     "@playwright/test": "^1.54.1",
     "@types/estree": "^1.0.8",
     "@types/node": "^24.0.14",
@@ -71,10 +71,10 @@
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.37.0",
-    "vite": "^7.0.5"
+    "vite": "^8.0.9"
   },
   "peerDependencies": {
     "arc-server": "^3.0.2",
-    "vite": "4 - 7"
+    "vite": "^8.0.9"
   }
 }
