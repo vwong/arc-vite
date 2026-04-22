@@ -45,7 +45,7 @@ export function pluginBuildWeb({
       adaptiveImports: Map<string, string>;
     }
   >();
-  let htmlEntryIds = new Set<string>();
+  let entryIds = new Set<string>();
   let pendingEntryIds = new Map<string, string>(); // JS script ID -> HTML entry ID
   let outstandingProxies = 0;
   let proxyModuleId = 0;
@@ -84,7 +84,7 @@ export function pluginBuildWeb({
         proxyModuleId = initModuleId = 0;
         outstandingProxies = 0;
         globalIds = new Map();
-        htmlEntryIds = new Set();
+        entryIds = new Set();
         pendingEntryIds = new Map();
         adaptiveImporters = new Map();
         bindingsByAdaptiveId = new Map();
@@ -109,7 +109,7 @@ export function pluginBuildWeb({
           if (resolved && !resolved.external) {
             // If this module is a script imported by an HTML entry,
             // mark it for scanning in the transform hook.
-            if (htmlEntryIds.has(importer)) {
+            if (entryIds.has(importer)) {
               pendingEntryIds.set(resolved.id, importer);
             }
 
@@ -141,7 +141,7 @@ export function pluginBuildWeb({
           });
 
           if (resolved) {
-            htmlEntryIds.add(resolved.id);
+            entryIds.add(resolved.id);
           }
 
           return resolved;
@@ -168,7 +168,10 @@ export function pluginBuildWeb({
         )
           return;
 
+        const processedEntries = new Set<string>();
         for (const [, htmlEntryId] of pendingEntryIds) {
+          if (processedEntries.has(htmlEntryId)) continue;
+          processedEntries.add(htmlEntryId);
           const entryId = htmlEntryId;
           const flagSetChunkIds = flagSets.map((flagSet) => {
             const resolvedAdaptiveImports = new Map<string, string>();
@@ -301,7 +304,7 @@ export function pluginBuildWeb({
               info = await this.load(resolved);
             }
 
-            if (info.exports) {
+            if (info?.exports) {
               hasDefaultExport = info.exports.includes("default");
               hasNamedExports =
                 info.exports.length >= (hasDefaultExport ? 2 : 1);

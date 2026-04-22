@@ -37,7 +37,7 @@ export function pluginServe({
       config.optimizeDeps.rolldownOptions.plugins ??= [];
       (config.optimizeDeps.rolldownOptions.plugins as Plugin[]).unshift({
         name: "arc-vite:serve:deps",
-        load(id) {
+        load(id: string) {
           const adaptedImport = getAdaptedMatch(id, flagSets, flagSet!);
           if (adaptedImport) {
             return `export * from ${JSON.stringify(adaptedImport)};\nexport { default } from ${JSON.stringify(adaptedImport)};\n`;

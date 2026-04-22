@@ -176,7 +176,7 @@ function partsToString(parts, base, injectAttrs) {
             info = await this.load(resolved);
           }
 
-          if (info.exports) {
+          if (info?.exports) {
             hasDefaultExport = info.exports.includes("default");
             hasNamedExports = info.exports.length >= (hasDefaultExport ? 2 : 1);
             exportNames = info.exports;
