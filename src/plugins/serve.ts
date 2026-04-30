@@ -62,6 +62,8 @@ export function pluginServe({
 }
 
 function getAdaptedMatch(id: string, flagSets: FlagSet[], flagSet: FlagSet) {
+  // Virtual module IDs (prefixed with \0) and other non-absolute IDs don't
+  // have file-system paths, so they can't have adaptive file-based variants.
   if (path.isAbsolute(id)) {
     const matches = getMatches(id, flagSets);
     if (matches) {

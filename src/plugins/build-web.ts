@@ -166,6 +166,13 @@ export function pluginBuildWeb({
         // Wait until all proxy modules are parsed. If no proxies have been
         // created yet, wait — they may still be coming as modules are resolved.
         // We only proceed when proxies have been created AND all are parsed.
+        //
+        // The outstandingProxies counter relies on the invariant that by the
+        // time moduleParsed fires for a proxy, all resolveId calls for modules
+        // that are siblings in the import graph have already been issued. This
+        // holds under Rolldown's parallel-but-breadth-first module processing.
+        // Scanning is deferred until outstandingProxies reaches zero, at which
+        // point all proxies reachable from the current build graph are known.
         if (
           !pendingEntryIds.size ||
           outstandingProxies !== 0 ||
