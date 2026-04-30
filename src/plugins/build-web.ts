@@ -46,7 +46,7 @@ export function pluginBuildWeb({
     }
   >();
   let entryIds = new Set<string>();
-  let pendingEntryIds = new Map<string, string>(); // JS script ID -> HTML entry ID
+  let pendingEntryIds = new Map<string, Set<string>>(); // HTML entry ID -> set of direct JS child IDs
   let outstandingProxies = 0;
   let proxyModuleId = 0;
   let initModuleId = 0;
@@ -108,9 +108,14 @@ export function pluginBuildWeb({
 
           if (resolved && !resolved.external) {
             // If this module is a script imported by an HTML entry,
-            // mark it for scanning in the transform hook.
+            // mark it for scanning in moduleParsed.
             if (entryIds.has(importer)) {
-              pendingEntryIds.set(resolved.id, importer);
+              const existing = pendingEntryIds.get(importer);
+              if (existing) {
+                existing.add(resolved.id);
+              } else {
+                pendingEntryIds.set(importer, new Set([resolved.id]));
+              }
             }
 
             const { id } = resolved;
@@ -168,20 +173,51 @@ export function pluginBuildWeb({
         )
           return;
 
-        const processedEntries = new Set<string>();
-        for (const [, htmlEntryId] of pendingEntryIds) {
-          if (processedEntries.has(htmlEntryId)) continue;
-          processedEntries.add(htmlEntryId);
+        for (const [htmlEntryId, directChildIds] of pendingEntryIds) {
           const entryId = htmlEntryId;
+
+          // BFS from ALL direct children of this entry to find reachable
+          // proxies. Using multiple starting points handles cases where plugin
+          // resolution pipelines (e.g. @marko/vite) cause resolveId to be
+          // called with intermediate IDs before the final resolved ID — only
+          // the final resolved ID has the full import graph, so we need to
+          // start from all candidates and take the union.
+          const entryProxies = new Map<string, ProxyMeta>();
+          const seen = new Set<string>();
+          const queue = [...directChildIds];
+          while (queue.length) {
+            const modId = queue.shift()!;
+            if (seen.has(modId)) continue;
+            seen.add(modId);
+            if (isArcProxyId(modId)) {
+              const proxyMeta = metaForProxy.get(modId);
+              if (proxyMeta) {
+                entryProxies.set(modId, proxyMeta);
+                // The proxy's generated code doesn't import the resolved
+                // module, but the proxy load hook calls this.load(resolved)
+                // which causes the resolved module (and its imports) to enter
+                // the graph. Traverse it to find any nested proxies.
+                if (!seen.has(proxyMeta.resolved.id)) {
+                  queue.push(proxyMeta.resolved.id);
+                }
+              }
+              continue;
+            }
+            const info = this.getModuleInfo(modId);
+            if (info) {
+              for (const importedId of info.importedIds) {
+                if (!seen.has(importedId)) queue.push(importedId);
+              }
+              for (const importedId of info.dynamicallyImportedIds) {
+                if (!seen.has(importedId)) queue.push(importedId);
+              }
+            }
+          }
+
           const flagSetChunkIds = flagSets.map((flagSet) => {
             const resolvedAdaptiveImports = new Map<string, string>();
 
-            // Include ALL proxies, not just direct ones from the entry scan.
-            // In Rolldown, adapted variants aren't in the module graph until
-            // the adaptive chunks are processed, so we can't scan them
-            // recursively. Instead, all proxies created during resolution
-            // are relevant since they're all reachable from the entry.
-            for (const [, { matches, resolved }] of metaForProxy) {
+            for (const [, { matches, resolved }] of entryProxies) {
               let adaptedImport: string;
               for (const { flags, value } of matches.alternates) {
                 if (hasFlags(flagSet, flags)) {
