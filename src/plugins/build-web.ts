@@ -59,6 +59,9 @@ export function pluginBuildWeb({
       name: "arc-vite:build-web",
       enforce: "pre",
       apply,
+      api: {
+        getMarkoAssetCodeForEntry(_id: string) {},
+      },
       configResolved(config) {
         basePath = config.base;
         const { renderBuiltUrl: originalRenderBuiltURL } = config.experimental;

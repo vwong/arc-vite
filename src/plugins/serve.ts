@@ -19,6 +19,9 @@ export function pluginServe({
     apply(_, { command }) {
       return command === "serve";
     },
+    api: {
+      getMarkoAssetCodeForEntry(_id: string) {},
+    },
     async config(config) {
       // Stub getAssets for dev mode which does not use it.
       Object.assign(createRequire(import.meta.url)("arc-server"), {
